@@ -2028,9 +2028,10 @@ function roLabel(k) { return RO_LABEL[k] || k; }
 // Tabel matriks: baris = hari, kolom = pos operasional (rutin dulu, lalu nilai terbesar)
 function roMatriks(items, ctx, setelan, hariSet, dariTgl) {
   const pmap = {}; (ctx.penerima || []).forEach(function(p) { pmap[p.id] = p; });
-  const tot = {}, tak = {}, takItems = {}, sel = {}, fee = {};
+  const tot = {}, tak = {}, takItems = {}, sel = {}, fee = {}, jmlKat = {};
   items.forEach(function(x) {
     tot[x.kategori] = (tot[x.kategori] || 0) + x.nominal;
+    jmlKat[x.kategori] = (jmlKat[x.kategori] || 0) + 1;
     const f = roFee(x, pmap, ctx.bankVA);
     if (!x.tanggal) { tak[x.kategori] = (tak[x.kategori] || 0) + x.nominal + f; (takItems[x.kategori] = takItems[x.kategori] || []).push(x); return; }
     const r = sel[x.tanggal] = sel[x.tanggal] || {}, c = r[x.kategori] = r[x.kategori] || { nominal: 0, n: 0, aju: 0, luar: 0, items: [] };
@@ -2042,18 +2043,29 @@ function roMatriks(items, ctx, setelan, hariSet, dariTgl) {
     if (ra >= 0 || rb >= 0) return (ra < 0 ? 99 : ra) - (rb < 0 ? 99 : rb);
     return tot[b] - tot[a];
   });
-  // baris ringkasan hanya menghitung hari ini s.d. akhir periode (hari yang lewat tidak dihitung)
+  // baris ringkasan hanya menghitung hari ini s.d. akhir periode (hari yang lewat tidak dihitung), sedangkan lewatKat & totalKat menghitung 1 periode penuh
   const aktif = function(t) { return !dariTgl || t >= dariTgl; };
-  const terjadwal = {}; kolom.forEach(function(k) { terjadwal[k] = 0; Object.keys(sel).forEach(function(t) { if (sel[t][k] && aktif(t)) terjadwal[k] += sel[t][k].nominal; }); });
+  const terjadwal = {}, lewatKat = {}, totalKat = {};
+  kolom.forEach(function(k) {
+    terjadwal[k] = 0; lewatKat[k] = 0;
+    Object.keys(sel).forEach(function(t) {
+      if (!sel[t][k]) return;
+      if (aktif(t)) terjadwal[k] += sel[t][k].nominal;
+      else lewatKat[k] += sel[t][k].nominal;
+    });
+    totalKat[k] = tot[k] || 0;
+  });
   // biaya admin bahan baku: kolom tersendiri (hanya tampilan; hitungan pagu & LPDH tetap digabung di operasional). perkiraan = cadangan, belum ada pengajuan/transaksi nyata
-  const bb = {}, bbPerkiraan = {}; let bbAktif = 0;
+  const bb = {}, bbPerkiraan = {}; let bbAktif = 0, bbAll = 0;
   roHari(ctx.periode, hariSet).forEach(function(h) {
     const a = roAdminBB(h, setelan, ctx, dariTgl); if (!a) return;
-    bb[h.tanggal] = a; if (aktif(h.tanggal)) bbAktif += a;
+    bb[h.tanggal] = a; bbAll += a; if (aktif(h.tanggal)) bbAktif += a;
     if (!((ctx && ctx.adminBBAda) || {})[h.tanggal] && a > (((ctx && ctx.adminBB) || {})[h.tanggal] || 0)) bbPerkiraan[h.tanggal] = true;
   });
   const feeAktif = Object.keys(fee).reduce(function(a, t) { return a + (aktif(t) ? fee[t] : 0); }, 0);
-  return { feeAktif: feeAktif, bb: bb, bbPerkiraan: bbPerkiraan, bbAktif: bbAktif, batas: (setelan && setelan.batas) || 95, kolom: kolom, sel: sel, fee: fee, tak: tak, takItems: takItems, terjadwal: terjadwal, ring: roRingkas(items, ctx, setelan, hariSet, dariTgl) };
+  const feeAll = Object.keys(fee).reduce(function(a, t) { return a + fee[t]; }, 0);
+  return { feeAktif: feeAktif, feeAll: feeAll, bb: bb, bbPerkiraan: bbPerkiraan, bbAktif: bbAktif, bbAll: bbAll, batas: (setelan && setelan.batas) || 95,
+    kolom: kolom, sel: sel, fee: fee, tak: tak, takItems: takItems, terjadwal: terjadwal, lewatKat: lewatKat, totalKat: totalKat, jmlKat: jmlKat, ring: roRingkas(items, ctx, setelan, hariSet, dariTgl) };
 }
 // Status tiap baris rencana yang sudah diajukan. status[pengajuan_id] = daftar status baris pengajuan (urut seperti saat diajukan);
 // baris rencana dengan pengajuan_id sama dipetakan menurut urutannya di rencana.
@@ -2534,9 +2546,59 @@ function RencanaMatriks({ m, bisaUbah, ajukanTgl, onSel, onAjukan, terkunci, lew
             {kol.map(function(k) { return <td key={k} style={Object.assign({}, td, { background: COLORS.paper, fontWeight: 700 })}>{singkat(m.terjadwal[k] + (m.tak[k] || 0))}</td>; })}
             <td style={Object.assign({}, td, { background: COLORS.paper })}/><td style={Object.assign({}, td, { background: COLORS.paper })}/><td style={Object.assign({}, td, { background: COLORS.paper, fontWeight: 700 })}>{fmt(totTerjadwal + totTak + totFee + totBB)}</td>
             <td style={Object.assign({}, td, { background: COLORS.paper })}/><td style={Object.assign({}, td, { background: COLORS.paper, fontWeight: 700, color: r.kurang ? COLORS.danger : COLORS.green })}>{r.takNilai > 0 || r.paguAktif < r.rencanaAktif ? 'kurang ' + fmt(r.takNilai + Math.max(0, r.rencanaAktif - r.paguAktif)) : r.lebih > 0 ? 'cukup, geser ' + fmt(r.lebih) : 'cukup'}</td>{bisaUbah && <td style={Object.assign({}, td, { background: COLORS.paper })}/>}</tr>
+          {(function() {
+            const totPeriode = r.pakaiLewat + r.rencanaAktif + r.takNilai;
+            const selPeriode = r.paguTot - totPeriode;
+            const bgTot = '#EAF3EE';
+            return <tr>
+              <td style={Object.assign({}, td, kiri, { background: bgTot, fontWeight: 800, color: COLORS.green })}>Total periode<div style={{ fontSize: 10, fontWeight: 400, color: COLORS.muted }}>semua hari</div></td>
+              {kol.map(function(k) {
+                const v = (m.totalKat && m.totalKat[k]) || 0;
+                return <td key={k} title={roLabel(k) + ': ' + fmt(v)} style={Object.assign({}, td, { background: bgTot, fontWeight: 800, color: COLORS.ink })}>{singkat(v)}</td>;
+              })}
+              <td title={'Admin ops 1 periode: ' + fmt(m.feeAll || 0)} style={Object.assign({}, td, { background: bgTot, fontWeight: 700 })}>{singkat(m.feeAll || 0)}</td>
+              <td title={'Admin BB 1 periode: ' + fmt(m.bbAll || 0)} style={Object.assign({}, td, { background: bgTot, fontWeight: 700 })}>{m.bbAll ? singkat(m.bbAll) : ''}</td>
+              <td style={Object.assign({}, td, { background: bgTot, fontWeight: 800, color: COLORS.ink })}>{fmt(totPeriode)}</td>
+              <td style={Object.assign({}, td, { background: bgTot, fontWeight: 700, color: COLORS.muted })}>{fmt(r.paguTot)}</td>
+              <td style={Object.assign({}, td, { background: bgTot, fontWeight: 800, color: selPeriode < 0 ? COLORS.danger : COLORS.green })}>{(selPeriode < 0 ? '−' : '') + fmt(Math.abs(selPeriode))}</td>
+              {bisaUbah && <td style={Object.assign({}, td, { background: bgTot })}/>}
+            </tr>;
+          })()}
         </tfoot>
       </table>
     </div>
+    {kol.length > 0 && <div className="p-3 sm:p-4" style={{ borderTop: '1px solid ' + COLORS.line, background: '#FAFCFB' }}>
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+        <div>
+          <div className="text-xs font-extrabold uppercase tracking-wide" style={{ color: COLORS.green }}>Jumlah per Kategori (1 Periode Penuh)</div>
+          <div className="text-[11px]" style={{ color: COLORS.muted }}>Nominal persis seluruh hari dalam periode ini (sudah lewat + terjadwal) untuk tracking &amp; perencanaan berikutnya.</div>
+        </div>
+        <div className="text-xs font-bold num" style={{ color: COLORS.ink }}>
+          Total: {fmt(kol.reduce(function(a, k) { return a + ((m.totalKat && m.totalKat[k]) || 0); }, 0))}
+        </div>
+      </div>
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
+        {kol.map(function(k) {
+          const totK = (m.totalKat && m.totalKat[k]) || 0;
+          const lewatK = (m.lewatKat && m.lewatKat[k]) || 0;
+          const aktifK = (m.terjadwal && m.terjadwal[k]) || 0;
+          const takK = (m.tak && m.tak[k]) || 0;
+          const cnt = (m.jmlKat && m.jmlKat[k]) || 0;
+          return <div key={k} className="rounded-xl px-3 py-2" style={{ background: '#fff', border: '1px solid ' + COLORS.line }}>
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[11px] font-semibold truncate" title={k} style={{ color: COLORS.muted }}>{roLabel(k)}</span>
+              <span className="text-[10px] font-bold rounded-full px-1.5 py-0.5 shrink-0" style={{ background: COLORS.paper, color: COLORS.muted }}>{cnt}×</span>
+            </div>
+            <div className="text-sm font-extrabold num mt-0.5" style={{ color: COLORS.ink }}>{fmt(totK)}</div>
+            <div className="text-[10px] mt-0.5 flex flex-wrap gap-x-2" style={{ color: COLORS.muted }}>
+              {lewatK > 0 && <span>Lewat {singkat(lewatK)}</span>}
+              {aktifK > 0 && <span style={{ color: COLORS.green }}>Sisa {singkat(aktifK)}</span>}
+              {takK > 0 && <span style={{ color: COLORS.danger }}>Tak muat {singkat(takK)}</span>}
+            </div>
+          </div>;
+        })}
+      </div>
+    </div>}
   </Card>;
 }
 function RencanaItemModal({ x, ctx, hari, kategori, bisaUbah, pmap, onClose, onSave, onDelete, onAjukan, lewat, busy, toast, onPenerima, statusBaris, bisaBatal, onBatal, onWa }) {

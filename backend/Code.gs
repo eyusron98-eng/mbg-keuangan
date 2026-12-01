@@ -4296,30 +4296,78 @@ function getRencanaOps(p) {
   if (!riwayat) riwayat = cadangan;
   if (riwayat) riwayat.dilewati = dilewati.filter(function(n) { return n !== riwayat.periode_no; });
   const ada = bacaRencana(dapurId, per.id);
-  const rencana = ada ? ada.data : null;
-  // status pengajuan yang dibuat dari rencana
-  const status = {};
-  if (rencana && rencana.items) {
-    const pids = {}; rencana.items.forEach(function(x) { if (x.pengajuan_id) pids[x.pengajuan_id] = 1; });
-    Object.keys(items).forEach(function(k) { const it = items[k]; if (pids[it.pengajuan_id]) (status[it.pengajuan_id] = status[it.pengajuan_id] || []).push(it.status); });
+  const rencanaRaw = ada ? ada.data : null;
+  const headMap = {}; readAllPengajuan().forEach(function(h) { headMap[h.id] = h; });
+  const txPer = semuaTx.filter(function(t) { return t.periode_id === per.id; }), txMap = {}, txByPItem = {}, feeByPItem = {};
+  txPer.forEach(function(t) {
+    txMap[t.id] = t;
+    const lk = String(t.pengajuan_item_id || '');
+    if (isFeeLink(lk)) feeByPItem[lk.substring(BIAYA_ADMIN_PREFIX.length)] = t;
+    else if (lk && lk.indexOf('DARURAT') !== 0) txByPItem[lk] = t;
+  });
+  // status & sinkronisasi nominal/realisasi terkini dari PengajuanItem & Transaksi untuk baris yang sudah diajukan dari Rencana Ops
+  const status = {}, pItemsByHead = {};
+  if (rencanaRaw && rencanaRaw.items) {
+    const pids = {}; rencanaRaw.items.forEach(function(x) { if (x.pengajuan_id) pids[x.pengajuan_id] = 1; });
+    Object.keys(items).forEach(function(k) {
+      const it = items[k];
+      if (!pids[it.pengajuan_id]) return;
+      (pItemsByHead[it.pengajuan_id] = pItemsByHead[it.pengajuan_id] || []).push(it);
+    });
+    Object.keys(pItemsByHead).forEach(function(pid) {
+      pItemsByHead[pid].sort(function(a, b) { return a.urut - b.urut; });
+      status[pid] = pItemsByHead[pid].map(function(it) { return it.status; });
+    });
   }
+  const rencana = rencanaRaw ? Object.assign({}, rencanaRaw, {
+    items: (function() {
+      const urut = {};
+      return (rencanaRaw.items || []).map(function(x) {
+        if (!x.pengajuan_id) return x;
+        const idx = urut[x.pengajuan_id] || 0;
+        urut[x.pengajuan_id] = idx + 1;
+        const it = (pItemsByHead[x.pengajuan_id] || [])[idx];
+        if (!it || ['MENUNGGU_ADMIN', 'DIAJUKAN', 'REVISI', 'DISETUJUI', 'TEREALISASI'].indexOf(it.status) < 0) return x;
+        const tx = (it.transaksi_id && txMap[it.transaksi_id]) || txByPItem[it.id] || null;
+        const feeTx = feeByPItem[it.id] || null;
+        const h = headMap[it.pengajuan_id] || {};
+        const patched = Object.assign({}, x, {
+          nominal: tx ? nilaiLPDH(tx) : it.nominal,
+          tanggal: (tx && tx.tanggal) ? tx.tanggal : (h.tanggal || x.tanggal),
+          kategori: (tx && tx.kategori) ? tx.kategori : (it.kategori || x.kategori),
+          uraian: it.uraian || x.uraian,
+        });
+        if (butuhRencanaRealisasi('Operasional', patched.kategori)) {
+          patched.rencana_riil = tx ? (Number(tx.riil) || nilaiLPDH(tx)) : (Number(it.rencana_riil) || it.nominal);
+        }
+        if (feeTx) patched.biaya_admin = nilaiLPDH(feeTx);
+        else if (it.biaya_admin !== undefined) patched.biaya_admin = Number(it.biaya_admin) || 0;
+        return patched;
+      });
+    })()
+  }) : null;
   // Operasional di luar rencana (pengajuan dari menu Pengajuan, input darurat/manual) — ikut menghabiskan pagu harian
   const pidRencana = {}; ((rencana && rencana.items) || []).forEach(function(x) { if (x.pengajuan_id) pidRencana[x.pengajuan_id] = 1; });
-  const headMap = {}; readAllPengajuan().forEach(function(h) { headMap[h.id] = h; });
-  const txPer = semuaTx.filter(function(t) { return t.periode_id === per.id; }), txMap = {}; txPer.forEach(function(t) { txMap[t.id] = t; });
   const luar = [];
   Object.keys(items).forEach(function(k) {
     const it = items[k];
     if (it.dapur !== dapurId || it.periode_id !== per.id || it.jenis !== 'Operasional' || pidRencana[it.pengajuan_id]) return;
     if (['MENUNGGU_ADMIN', 'DIAJUKAN', 'REVISI', 'DISETUJUI', 'TEREALISASI'].indexOf(it.status) < 0) return;
-    const h = headMap[it.pengajuan_id] || {}, tx = it.transaksi_id ? txMap[it.transaksi_id] : null;
-    luar.push({ id: 'LUAR-' + it.id, pitem_id: it.id, tanggal: tx ? tx.tanggal : h.tanggal, kategori: it.kategori, uraian: it.uraian, nominal: tx ? nilaiLPDH(tx) : it.nominal,
-      penerima_id: it.penerima_id, pengajuan_id: it.pengajuan_id, nomor: h.nomor || '', status: it.status });
+    const h = headMap[it.pengajuan_id] || {}, tx = (it.transaksi_id && txMap[it.transaksi_id]) || txByPItem[it.id] || null;
+    const feeTx = feeByPItem[it.id] || null;
+    const rowLuar = { id: 'LUAR-' + it.id, pitem_id: it.id, tanggal: tx ? tx.tanggal : h.tanggal, kategori: (tx && tx.kategori) || it.kategori, uraian: it.uraian, nominal: tx ? nilaiLPDH(tx) : it.nominal,
+      penerima_id: it.penerima_id, pengajuan_id: it.pengajuan_id, nomor: h.nomor || '', status: it.status,
+      biaya_admin: feeTx ? nilaiLPDH(feeTx) : (Number(it.biaya_admin) || 0) };
+    if (butuhRencanaRealisasi('Operasional', rowLuar.kategori)) {
+      rowLuar.rencana_riil = tx ? (Number(tx.riil) || nilaiLPDH(tx)) : (Number(it.rencana_riil) || it.nominal);
+    }
+    luar.push(rowLuar);
   });
   txPer.forEach(function(t) {   // transaksi operasional tanpa pengajuan (darurat / manual)
     const l = String(t.pengajuan_item_id || '');
     if (t.jenis !== 'Operasional' || t.sumber === 'Petty Cash' || (l && l.indexOf('DARURAT') !== 0)) return;   // biaya admin manual ikut dihitung
-    luar.push({ id: 'LUAR-' + t.id, tanggal: t.tanggal, kategori: t.kategori, uraian: String(t.uraian || ''), nominal: nilaiLPDH(t), penerima_id: '', pengajuan_id: '', nomor: String(t.no_bukti || ''), status: 'TRANSAKSI' });
+    luar.push({ id: 'LUAR-' + t.id, tanggal: t.tanggal, kategori: t.kategori, uraian: String(t.uraian || ''), nominal: nilaiLPDH(t),
+      rencana_riil: Number(t.riil) || nilaiLPDH(t), penerima_id: '', pengajuan_id: '', nomor: String(t.no_bukti || ''), status: 'TRANSAKSI' });
   });
   const ident = readIdentitasLPDH(dapurId) || {};
   const bbInfo = adminBBInfoPerTanggal(dapurId, per.id, items);

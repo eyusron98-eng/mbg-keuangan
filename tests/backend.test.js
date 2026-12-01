@@ -1391,6 +1391,46 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) fails++
     ok(r.ok, 'Asisten dapat membatalkan baris buatan Super Admin: ' + (r.error || ''));
   }
 
+  // 28. Rencana Ops otomatis sinkron dengan nominal/realisasi terbaru di Transaksi/PengajuanItem (mis. APD & Internet diubah setelah realisasi)
+  {
+    const e28 = makeEnv([
+      ['U1', 'adm', 'AdmPass1', 'Admin', 'admin', '', 'YA'],
+      ['U2', 'akn', 'AknPass1', 'Akuntan', 'akuntan', 'D001', 'YA'],
+      ['U3', 'pic', 'PicPass1', 'PIC', 'pic', 'D001', 'YA'],
+    ]);
+    e28.__today = '2026-10-15';
+    e28.__book.Penerima = [['id', 'nama', 'bank', 'no_rek', 'aktif'], ['pn1', 'Toko APD', 'BRI', '1234567890', 'YA']];
+    const tok = (u, p) => call(e28, 'POST', { action: 'login', username: u, password: p }).data.token;
+    const tAkn = tok('akn', 'AknPass1'), tPic = tok('pic', 'PicPass1');
+
+    // Ajukan APD 453.000 & Internet/Telepon 422.890, lalu tautkan ke Rencana Ops dan setujui menjadi Transaksi
+    const pRo = call(e28, 'POST', { action: 'createPengajuan', token: tAkn, tanggal: '2026-10-15', items: [
+      { jenis: 'Operasional', kategori: 'APD', uraian: 'APD Dapur', nominal: 453000, rencana_riil: 453000, penerima_id: 'pn1', nota_url: 'https://drive.google.com/apd1' },
+      { jenis: 'Operasional', kategori: 'Internet/Telepon', uraian: 'Internet Bulanan', nominal: 422890, rencana_riil: 422890, penerima_id: 'pn1', nota_url: 'https://drive.google.com/net1' },
+    ] });
+    ok(pRo.ok, 'pengajuan APD & Internet berhasil dibuat');
+    const pid = pRo.data.id;
+    let r = call(e28, 'POST', { action: 'saveRencanaOps', token: tAkn, data: { versi: 0, setelan: { indeks: 100, batas: 95, bb: 0 }, hari: {}, items: [
+      { id: 'RO-APD', tanggal: '2026-10-15', kategori: 'APD', uraian: 'APD Dapur', nominal: 453000, rencana_riil: 453000, penerima_id: 'pn1', pengajuan_id: pid, nomor: pRo.data.nomor },
+      { id: 'RO-NET', tanggal: '2026-10-15', kategori: 'Internet/Telepon', uraian: 'Internet Bulanan', nominal: 422890, rencana_riil: 422890, penerima_id: 'pn1', pengajuan_id: pid, nomor: pRo.data.nomor },
+    ] } });
+    ok(r.ok, 'Rencana Ops dengan 2 baris tertaut pengajuan tersimpan');
+    r = call(e28, 'POST', { action: 'decidePengajuan', token: tPic, pengajuan_id: pid,
+      keputusan: [{ item_id: pid + '-1', status: 'DISETUJUI' }, { item_id: pid + '-2', status: 'DISETUJUI' }] });
+    ok(r.ok && r.data.terealisasi === 2, 'pengajuan APD & Internet disetujui & terealisasi');
+
+    // Perbaiki nominal di Transaksi: APD 453.000 → 580.500, Internet 422.890 → 446.140
+    e28.__book.Transaksi.forEach(row => {
+      if (row[5] === 'APD') { row[8] = 580500; row[9] = 580500; }
+      if (row[5] === 'Internet/Telepon') { row[8] = 446140; row[9] = 446140; }
+    });
+    r = call(e28, 'GET', { action: 'getRencanaOps', token: tAkn });
+    const roApd = r.ok && r.data.rencana.items.find(x => x.id === 'RO-APD');
+    const roNet = r.ok && r.data.rencana.items.find(x => x.id === 'RO-NET');
+    ok(roApd && roApd.nominal === 580500 && roApd.rencana_riil === 580500 && roNet && roNet.nominal === 446140 && roNet.rencana_riil === 446140,
+      'getRencanaOps otomatis menampilkan nominal baru dari Transaksi (APD 580.500 & Internet 446.140)');
+  }
+
   console.log(fails ? '\n' + fails + ' GAGAL' : '\nSEMUA LULUS');
   process.exit(fails ? 1 : 0);
 })();
