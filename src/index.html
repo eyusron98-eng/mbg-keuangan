@@ -1924,6 +1924,10 @@ function roAdminBB(h, setelan, ctx, dariTgl) {
   if (h.libur || (dariTgl && h.tanggal < dariTgl)) return nyata;
   return Math.max(nyata, Math.max(0, Number(setelan && setelan.bb) || 0) * RO_FEE);
 }
+// Biaya admin transfer Insentif Sewa SPPG (Fasilitas SPPG) — ikut menghabiskan pagu operasional LPDH
+function roAdminSewa(h, ctx) {
+  return ((ctx && ctx.adminSewa) || {})[h.tanggal] || 0;
+}
 // pemakaian per tanggal (nominal + biaya transfer)
 function roPakai(items, ctx) {
   const map = {}, pm = {}; (ctx.penerima || []).forEach(function(p) { pm[p.id] = p; });
@@ -1971,7 +1975,7 @@ function roUsulkan(ctx, setelan, hariSet, seed, tetap, dariTgl) {
   });
   lain.sort(function(a, b) { return b.nominal - a.nominal || (rng() - 0.5); });
   // 3) tempatkan: hari dengan kategori sama paling sedikit, lalu urutan acak (seed); pecah bila terlalu besar
-  const sisa = {}; hari.forEach(function(h) { sisa[h.tanggal] = roBatas(h, setelan) - roAdminBB(h, setelan, ctx, dariTgl); });
+  const sisa = {}; hari.forEach(function(h) { sisa[h.tanggal] = roBatas(h, setelan) - roAdminBB(h, setelan, ctx, dariTgl) - roAdminSewa(h, ctx); });
   const kat = {};
   items.concat(tetap).forEach(function(x) { if (sisa[x.tanggal] !== undefined) sisa[x.tanggal] -= x.nominal + roFee(x, pmap, ctx.bankVA); });
   const acak = hari.map(function(h) { return { t: h.tanggal, r: rng() }; });
@@ -2005,13 +2009,13 @@ function roRingkas(items, ctx, setelan, hariSet, dariTgl) {
   let paguTot = 0, rencanaTot = 0, lebih = 0, nLebih = 0, paguAktif = 0, rencanaAktif = 0, nAktif = 0, nLewat = 0, sisaHari = 0,
     paguLewat = 0, pakaiLewat = 0, lebihLewat = 0, nLebihLewat = 0, nHpe = 0;
   const per = hari.map(function(h) {
-    const pagu = roPagu(h, setelan), batas = roBatas(h, setelan), adm = roAdminBB(h, setelan, ctx, dariTgl), p = (pakai[h.tanggal] || 0) + adm;
+    const pagu = roPagu(h, setelan), batas = roBatas(h, setelan), adm = roAdminBB(h, setelan, ctx, dariTgl), admSewa = roAdminSewa(h, ctx), p = (pakai[h.tanggal] || 0) + adm + admSewa;
     const aktif = !dariTgl || h.tanggal >= dariTgl;
     paguTot += pagu; rencanaTot += p;
     if (!h.libur) nHpe++;
     if (aktif) { paguAktif += pagu; rencanaAktif += p; if (!h.libur) nAktif++; if (p > pagu) { lebih += p - pagu; nLebih++; } else sisaHari += pagu - p; }
     else { if (!h.libur) nLewat++; paguLewat += pagu; pakaiLewat += p; if (p > pagu) { lebihLewat += p - pagu; nLebihLewat++; } }
-    return Object.assign({}, h, { pagu: pagu, batas: batas, pakai: p, adminBB: adm, lewat: !aktif, aktual: (ctx.aktual || {})[h.tanggal] || 0 });
+    return Object.assign({}, h, { pagu: pagu, batas: batas, pakai: p, adminBB: adm, adminSewa: admSewa, lewat: !aktif, aktual: (ctx.aktual || {})[h.tanggal] || 0 });
   });
   const pmap = {}; (ctx.penerima || []).forEach(function(p) { pmap[p.id] = p; });
   const tak = items.filter(function(x) { return !x.tanggal; });
@@ -2055,16 +2059,24 @@ function roMatriks(items, ctx, setelan, hariSet, dariTgl) {
     });
     totalKat[k] = tot[k] || 0;
   });
-  // biaya admin bahan baku: kolom tersendiri (hanya tampilan; hitungan pagu & LPDH tetap digabung di operasional). perkiraan = cadangan, belum ada pengajuan/transaksi nyata
-  const bb = {}, bbPerkiraan = {}; let bbAktif = 0, bbAll = 0;
+  // biaya admin bahan baku & admin insentif sewa SPPG: kolom tersendiri (hanya tampilan; hitungan pagu & LPDH tetap digabung di operasional)
+  const bb = {}, bbPerkiraan = {}, sewa = {}; let bbAktif = 0, bbAll = 0, sewaAktif = 0, sewaAll = 0, sewaLewat = 0;
   roHari(ctx.periode, hariSet).forEach(function(h) {
-    const a = roAdminBB(h, setelan, ctx, dariTgl); if (!a) return;
-    bb[h.tanggal] = a; bbAll += a; if (aktif(h.tanggal)) bbAktif += a;
-    if (!((ctx && ctx.adminBBAda) || {})[h.tanggal] && a > (((ctx && ctx.adminBB) || {})[h.tanggal] || 0)) bbPerkiraan[h.tanggal] = true;
+    const a = roAdminBB(h, setelan, ctx, dariTgl);
+    if (a) {
+      bb[h.tanggal] = a; bbAll += a; if (aktif(h.tanggal)) bbAktif += a;
+      if (!((ctx && ctx.adminBBAda) || {})[h.tanggal] && a > (((ctx && ctx.adminBB) || {})[h.tanggal] || 0)) bbPerkiraan[h.tanggal] = true;
+    }
+    const sw = roAdminSewa(h, ctx);
+    if (sw) {
+      sewa[h.tanggal] = sw; sewaAll += sw;
+      if (aktif(h.tanggal)) sewaAktif += sw; else sewaLewat += sw;
+    }
   });
   const feeAktif = Object.keys(fee).reduce(function(a, t) { return a + (aktif(t) ? fee[t] : 0); }, 0);
   const feeAll = Object.keys(fee).reduce(function(a, t) { return a + fee[t]; }, 0);
-  return { feeAktif: feeAktif, feeAll: feeAll, bb: bb, bbPerkiraan: bbPerkiraan, bbAktif: bbAktif, bbAll: bbAll, batas: (setelan && setelan.batas) || 95,
+  return { feeAktif: feeAktif, feeAll: feeAll, bb: bb, bbPerkiraan: bbPerkiraan, bbAktif: bbAktif, bbAll: bbAll,
+    sewa: sewa, sewaAktif: sewaAktif, sewaAll: sewaAll, sewaLewat: sewaLewat, batas: (setelan && setelan.batas) || 95,
     kolom: kolom, sel: sel, fee: fee, tak: tak, takItems: takItems, terjadwal: terjadwal, lewatKat: lewatKat, totalKat: totalKat, jmlKat: jmlKat, ring: roRingkas(items, ctx, setelan, hariSet, dariTgl) };
 }
 // Status tiap baris rencana yang sudah diajukan. status[pengajuan_id] = daftar status baris pengajuan (urut seperti saat diajukan);
@@ -2100,7 +2112,7 @@ function roGeserLebih(items, ctx, setelan, hariSet, dariTgl, luar) {
   const fee = function(x) { return roFee(x, pmap, ctx.bankVA); };
   const hari = roHari(ctx.periode, hariSet).filter(function(h) { return !h.libur && (!dariTgl || h.tanggal >= dariTgl); });
   const pagu = {}, pakai = {};
-  hari.forEach(function(h) { pagu[h.tanggal] = roPagu(h, setelan); pakai[h.tanggal] = roAdminBB(h, setelan, ctx, dariTgl); });
+  hari.forEach(function(h) { pagu[h.tanggal] = roPagu(h, setelan); pakai[h.tanggal] = roAdminBB(h, setelan, ctx, dariTgl) + roAdminSewa(h, ctx); });
   items.concat(luar).forEach(function(x) { if (pakai[x.tanggal] !== undefined) pakai[x.tanggal] += x.nominal + fee(x); });
   let hasil = items.slice(), pindah = 0;
   hari.forEach(function(h) {
@@ -2239,7 +2251,7 @@ function RencanaOpsPage({ session, scope, toast }) {
     if (!baris.length) { toast(hanyaId ? 'Lengkapi penerima, rencana realisasi, dan bukti/nota baris ini dulu' : 'Belum ada baris siap diajukan (lengkapi penerima, rencana realisasi, dan bukti/nota)', 'error'); return; }
     const h = roHari(ctx.periode, hariSet).find(function(d) { return d.tanggal === t; });
     const nilai = function(a) { return a.reduce(function(sm, x) { return sm + x.nominal + roFee(x, pmap, ctx.bankVA); }, 0); };
-    const sudah = nilai(semua.concat(luarItems).filter(function(x) { return x.tanggal === t && terkunci(x); }));
+    const sudah = nilai(semua.concat(luarItems).filter(function(x) { return x.tanggal === t && terkunci(x); })) + roAdminSewa(h, ctx);
     const lebih = sudah + nilai(baris) - roPagu(h, setelan);   // > 0: tetap boleh diajukan dengan catatan untuk Yayasan
     if (daftar) setItems(daftar);
     setKonfirmAju({ t: t, baris: baris, semua: semua, perluSimpan: !!(dirty || daftar), lebih: Math.max(0, lebih), pagu: roPagu(h, setelan), pm: h.pm, sudah: sudah, catatan: '' });   // konfirmasi dulu — cegah terkirim tak sengaja
@@ -2407,6 +2419,10 @@ function RencanaOpsPage({ session, scope, toast }) {
         <div className="text-xs mt-1 flex justify-between" style={{ color: lebih ? COLORS.danger : COLORS.muted }}>
           <span>Rencana {fmt(h.pakai)}{lebih ? ' — melebihi pagu ' + fmt(h.pakai - h.pagu) : ''}</span><span>sisa {fmt(Math.max(0, h.pagu - h.pakai))}</span></div>
         {baris.map(function(x) { return <Baris key={x.id} x={x}/>; })}
+        {h.adminSewa > 0 && <div className="flex items-center justify-between gap-2 py-2 text-xs" style={{ borderTop: '1px solid ' + COLORS.line, color: COLORS.blue }}>
+          <span>Biaya Admin Transfer · <b>Insentif Sewa SPPG</b></span>
+          <b className="num">{fmt(h.adminSewa)}</b>
+        </div>}
         {bisaUbah && !sudahLewat && belum.length > 0 && <div className="mt-2">
           <Btn size="sm" full disabled={!!ajukanTgl} onClick={function() { ajukan(h.tanggal); }}>{ajukanTgl === h.tanggal ? I.spinner : I.file} Ajukan {belum.length} baris siap ({fmt(belum.reduce(function(s, x) { return s + x.nominal; }, 0))})</Btn>
           <div className="text-xs mt-1" style={{ color: COLORS.muted }}>Baris yang belum lengkap (penerima, rencana realisasi, atau bukti/nota) dilewati. Bisa juga diajukan satu per satu dari baris masing-masing.</div>
@@ -2471,10 +2487,10 @@ function RencanaMatriks({ m, bisaUbah, ajukanTgl, onSel, onAjukan, terkunci, lew
   const td = { padding: '6px 8px', fontSize: 12, textAlign: 'right', whiteSpace: 'nowrap', borderBottom: '1px solid ' + COLORS.line, fontVariantNumeric: 'tabular-nums' };
   const kiri = { position: 'sticky', left: 0, zIndex: 1, textAlign: 'left', background: COLORS.surface, borderRight: '1px solid ' + COLORS.line };
   const singkat = function(n) { return n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 1 : 2).replace('.', ',') + ' jt' : n >= 1e3 ? Math.round(n / 1e3) + ' rb' : String(n || ''); };
-  if (!kol.length) return <Card><div className="text-sm" style={{ color: COLORS.muted }}>Belum ada rencana. Tekan <b>Usulkan otomatis</b> atau <b>Tambah kebutuhan</b>.</div></Card>;
+  if (!kol.length && !(m.sewaAll > 0)) return <Card><div className="text-sm" style={{ color: COLORS.muted }}>Belum ada rencana. Tekan <b>Usulkan otomatis</b> atau <b>Tambah kebutuhan</b>.</div></Card>;
   const totTerjadwal = kol.reduce(function(s, k) { return s + m.terjadwal[k]; }, 0);
   const totTak = kol.reduce(function(s, k) { return s + (m.tak[k] || 0); }, 0);
-  const totFee = m.feeAktif, totBB = m.bbAktif;
+  const totFee = m.feeAktif, totBB = m.bbAktif, totSewa = m.sewaAktif || 0;
   return <Card pad={false}>
     <div className="px-4 pt-3 pb-2 text-xs" style={{ color: COLORS.muted }}>Geser ke samping untuk melihat semua pos. Ketuk sel untuk mengubah/menambah; ketuk sel merah "Tidak muat" untuk melihat barangnya.
       Usulan otomatis hanya mengisi sampai {m.batas}% pagu (cadangan bila PM turun); sisanya boleh diisi manual. Tanggal yang sudah lewat (abu-abu) tidak bisa diisi atau diajukan — anggarannya diubah lewat menu Riwayat; PM & HPE-nya tetap bisa diubah.
@@ -2488,7 +2504,10 @@ function RencanaMatriks({ m, bisaUbah, ajukanTgl, onSel, onAjukan, terkunci, lew
         <thead><tr>
           <th style={Object.assign({}, th, kiri, { background: COLORS.paper, zIndex: 2 })}>Hari</th>
           {kol.map(function(k) { return <th key={k} style={th} title={k}>{roLabel(k)}</th>; })}
-          <th style={th} title="Biaya admin transfer pengajuan operasional">Transfer ops</th><th style={th} title="Biaya admin transfer bahan baku. Tanda ≈ = perkiraan (cadangan, belum ada transaksi nyata). Tetap dihitung di pagu operasional LPDH.">Transfer bahan baku</th><th style={th}>Total</th><th style={th}>Pagu</th><th style={th}>Sisa pagu</th>{bisaUbah && <th style={th}></th>}
+          <th style={th} title="Biaya admin transfer pengajuan operasional">Transfer ops</th>
+          <th style={th} title="Biaya admin transfer bahan baku. Tanda ≈ = perkiraan (cadangan, belum ada transaksi nyata). Tetap dihitung di pagu operasional LPDH.">Transfer bahan baku</th>
+          <th style={th} title="Biaya admin transfer Insentif Sewa SPPG (Fasilitas SPPG). Tetap dihitung di pagu operasional LPDH.">Admin sewa SPPG</th>
+          <th style={th}>Total</th><th style={th}>Pagu</th><th style={th}>Sisa pagu</th>{bisaUbah && <th style={th}></th>}
         </tr></thead>
         <tbody>
           {r.hari.map(function(h) {
@@ -2519,6 +2538,7 @@ function RencanaMatriks({ m, bisaUbah, ajukanTgl, onSel, onAjukan, terkunci, lew
                   {c ? singkat(c.nominal) + (c.n > 1 ? ' ×' + c.n : '') : (bisaTambah ? '·' : '')}</td>; })}
               <td style={Object.assign({}, td, { background: bg, color: COLORS.muted })}>{m.fee[h.tanggal] ? singkat(m.fee[h.tanggal]) : ''}</td>
               <td style={Object.assign({}, td, { background: bg, color: COLORS.muted, fontStyle: m.bbPerkiraan[h.tanggal] ? 'italic' : 'normal' })} title={m.bbPerkiraan[h.tanggal] ? 'Perkiraan (cadangan) — belum ada transaksi nyata' : m.bb[h.tanggal] ? 'Nyata (sudah tercatat)' : ''} aria-label={'Transfer bahan baku ' + h.tanggal}>{m.bb[h.tanggal] ? (m.bbPerkiraan[h.tanggal] ? '≈ ' : '') + singkat(m.bb[h.tanggal]) : ''}</td>
+              <td style={Object.assign({}, td, { background: m.sewa && m.sewa[h.tanggal] ? '#E3ECF7' : bg, color: m.sewa && m.sewa[h.tanggal] ? COLORS.blue : COLORS.muted, fontWeight: m.sewa && m.sewa[h.tanggal] ? 600 : 400 })} title={m.sewa && m.sewa[h.tanggal] ? 'Admin transfer Insentif Sewa SPPG: ' + fmt(m.sewa[h.tanggal]) : ''} aria-label={'Admin sewa SPPG ' + h.tanggal}>{m.sewa && m.sewa[h.tanggal] ? singkat(m.sewa[h.tanggal]) : ''}</td>
               <td style={Object.assign({}, td, { background: bg, fontWeight: 700 })}>{h.pakai ? fmt(h.pakai) : ''}</td>
               <td style={Object.assign({}, td, { background: bg, color: COLORS.muted })}>{h.pagu ? fmt(h.pagu) : 'Rp 0'}</td>
               <td style={Object.assign({}, td, { background: bg, fontWeight: 700, color: lebih ? COLORS.danger : COLORS.green })}>{h.libur && !h.pakai ? '' : (lebih ? '−' + fmt(-sisa) : fmt(sisa))}</td>
@@ -2534,17 +2554,20 @@ function RencanaMatriks({ m, bisaUbah, ajukanTgl, onSel, onAjukan, terkunci, lew
         <tfoot>
           <tr><td style={Object.assign({}, td, kiri, { background: COLORS.paper, fontWeight: 700 })}>Terjadwal<div style={{ fontSize: 10, fontWeight: 400, color: COLORS.muted }}>hari ini – akhir</div></td>
             {kol.map(function(k) { return <td key={k} style={Object.assign({}, td, { background: COLORS.paper, fontWeight: 700 })}>{singkat(m.terjadwal[k])}</td>; })}
-            <td style={Object.assign({}, td, { background: COLORS.paper })}>{singkat(totFee)}</td><td style={Object.assign({}, td, { background: COLORS.paper })} title="termasuk perkiraan">{totBB ? '≈ ' + singkat(totBB) : ''}</td><td style={Object.assign({}, td, { background: COLORS.paper, fontWeight: 700 })} title="hari ini s.d. akhir periode">{fmt(r.rencanaAktif)}</td>
+            <td style={Object.assign({}, td, { background: COLORS.paper })}>{singkat(totFee)}</td>
+            <td style={Object.assign({}, td, { background: COLORS.paper })} title="termasuk perkiraan">{totBB ? '≈ ' + singkat(totBB) : ''}</td>
+            <td style={Object.assign({}, td, { background: COLORS.paper, color: totSewa ? COLORS.blue : COLORS.muted })} title={totSewa ? 'Admin sewa SPPG: ' + fmt(totSewa) : ''}>{totSewa ? singkat(totSewa) : ''}</td>
+            <td style={Object.assign({}, td, { background: COLORS.paper, fontWeight: 700 })} title="hari ini s.d. akhir periode">{fmt(r.rencanaAktif)}</td>
             <td style={Object.assign({}, td, { background: COLORS.paper })} title="pagu hari ini s.d. akhir periode">{fmt(r.paguAktif)}</td>
             <td style={Object.assign({}, td, { background: COLORS.paper, fontWeight: 700, color: r.paguAktif - r.rencanaAktif < 0 ? COLORS.danger : COLORS.green })}>{(r.paguAktif - r.rencanaAktif < 0 ? '−' : '') + fmt(Math.abs(r.paguAktif - r.rencanaAktif))}
               {r.lebih > 0 && <div style={{ fontSize: 10, fontWeight: 600, color: COLORS.danger }}>{r.nLebih} hari lebih −{fmt(r.lebih)}</div>}</td>{bisaUbah && <td style={Object.assign({}, td, { background: COLORS.paper })}/>}</tr>
           <tr><td style={Object.assign({}, td, kiri, { background: '#FBF1EE', fontWeight: 700, color: COLORS.danger })}>Tidak muat</td>
             {kol.map(function(k) { return <td key={k} onClick={function() { const its = m.takItems[k]; if (its) onSel('', k, { items: its, n: its.length, aju: 0 }); }} style={Object.assign({}, td, { background: '#FBF1EE', color: COLORS.danger, fontWeight: 700, cursor: m.takItems[k] ? 'pointer' : 'default' })}>{m.tak[k] ? singkat(m.tak[k]) : ''}</td>; })}
-            <td style={Object.assign({}, td, { background: '#FBF1EE' })}/><td style={Object.assign({}, td, { background: '#FBF1EE' })}/><td style={Object.assign({}, td, { background: '#FBF1EE', color: COLORS.danger, fontWeight: 700 })}>{totTak ? fmt(totTak) : 'Rp 0'}</td>
+            <td style={Object.assign({}, td, { background: '#FBF1EE' })}/><td style={Object.assign({}, td, { background: '#FBF1EE' })}/><td style={Object.assign({}, td, { background: '#FBF1EE' })}/><td style={Object.assign({}, td, { background: '#FBF1EE', color: COLORS.danger, fontWeight: 700 })}>{totTak ? fmt(totTak) : 'Rp 0'}</td>
             <td style={Object.assign({}, td, { background: '#FBF1EE' })}/><td style={Object.assign({}, td, { background: '#FBF1EE' })}/>{bisaUbah && <td style={Object.assign({}, td, { background: '#FBF1EE' })}/>}</tr>
           <tr><td style={Object.assign({}, td, kiri, { background: COLORS.paper, fontWeight: 700 })}>Kebutuhan</td>
             {kol.map(function(k) { return <td key={k} style={Object.assign({}, td, { background: COLORS.paper, fontWeight: 700 })}>{singkat(m.terjadwal[k] + (m.tak[k] || 0))}</td>; })}
-            <td style={Object.assign({}, td, { background: COLORS.paper })}/><td style={Object.assign({}, td, { background: COLORS.paper })}/><td style={Object.assign({}, td, { background: COLORS.paper, fontWeight: 700 })}>{fmt(totTerjadwal + totTak + totFee + totBB)}</td>
+            <td style={Object.assign({}, td, { background: COLORS.paper })}/><td style={Object.assign({}, td, { background: COLORS.paper })}/><td style={Object.assign({}, td, { background: COLORS.paper })}/><td style={Object.assign({}, td, { background: COLORS.paper, fontWeight: 700 })}>{fmt(totTerjadwal + totTak + totFee + totBB + totSewa)}</td>
             <td style={Object.assign({}, td, { background: COLORS.paper })}/><td style={Object.assign({}, td, { background: COLORS.paper, fontWeight: 700, color: r.kurang ? COLORS.danger : COLORS.green })}>{r.takNilai > 0 || r.paguAktif < r.rencanaAktif ? 'kurang ' + fmt(r.takNilai + Math.max(0, r.rencanaAktif - r.paguAktif)) : r.lebih > 0 ? 'cukup, geser ' + fmt(r.lebih) : 'cukup'}</td>{bisaUbah && <td style={Object.assign({}, td, { background: COLORS.paper })}/>}</tr>
           {(function() {
             const totPeriode = r.pakaiLewat + r.rencanaAktif + r.takNilai;
@@ -2558,6 +2581,7 @@ function RencanaMatriks({ m, bisaUbah, ajukanTgl, onSel, onAjukan, terkunci, lew
               })}
               <td title={'Admin ops 1 periode: ' + fmt(m.feeAll || 0)} style={Object.assign({}, td, { background: bgTot, fontWeight: 700 })}>{singkat(m.feeAll || 0)}</td>
               <td title={'Admin BB 1 periode: ' + fmt(m.bbAll || 0)} style={Object.assign({}, td, { background: bgTot, fontWeight: 700 })}>{m.bbAll ? singkat(m.bbAll) : ''}</td>
+              <td title={'Admin sewa SPPG 1 periode: ' + fmt(m.sewaAll || 0)} style={Object.assign({}, td, { background: bgTot, fontWeight: 700, color: m.sewaAll ? COLORS.blue : COLORS.muted })}>{m.sewaAll ? singkat(m.sewaAll) : ''}</td>
               <td style={Object.assign({}, td, { background: bgTot, fontWeight: 800, color: COLORS.ink })}>{fmt(totPeriode)}</td>
               <td style={Object.assign({}, td, { background: bgTot, fontWeight: 700, color: COLORS.muted })}>{fmt(r.paguTot)}</td>
               <td style={Object.assign({}, td, { background: bgTot, fontWeight: 800, color: selPeriode < 0 ? COLORS.danger : COLORS.green })}>{(selPeriode < 0 ? '−' : '') + fmt(Math.abs(selPeriode))}</td>
@@ -2567,14 +2591,14 @@ function RencanaMatriks({ m, bisaUbah, ajukanTgl, onSel, onAjukan, terkunci, lew
         </tfoot>
       </table>
     </div>
-    {kol.length > 0 && <div className="p-3 sm:p-4" style={{ borderTop: '1px solid ' + COLORS.line, background: '#FAFCFB' }}>
+    {(kol.length > 0 || (m.sewaAll || 0) > 0) && <div className="p-3 sm:p-4" style={{ borderTop: '1px solid ' + COLORS.line, background: '#FAFCFB' }}>
       <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
         <div>
           <div className="text-xs font-extrabold uppercase tracking-wide" style={{ color: COLORS.green }}>Jumlah per Kategori (1 Periode Penuh)</div>
           <div className="text-[11px]" style={{ color: COLORS.muted }}>Nominal persis seluruh hari dalam periode ini (sudah lewat + terjadwal) untuk tracking &amp; perencanaan berikutnya.</div>
         </div>
         <div className="text-xs font-bold num" style={{ color: COLORS.ink }}>
-          Total: {fmt(kol.reduce(function(a, k) { return a + ((m.totalKat && m.totalKat[k]) || 0); }, 0))}
+          Total: {fmt(kol.reduce(function(a, k) { return a + ((m.totalKat && m.totalKat[k]) || 0); }, 0) + (m.sewaAll || 0))}
         </div>
       </div>
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
@@ -2597,6 +2621,17 @@ function RencanaMatriks({ m, bisaUbah, ajukanTgl, onSel, onAjukan, terkunci, lew
             </div>
           </div>;
         })}
+        {(m.sewaAll || 0) > 0 && <div className="rounded-xl px-3 py-2" style={{ background: '#F2F7FD', border: '1px solid #C6DDF5' }}>
+          <div className="flex items-center justify-between gap-1">
+            <span className="text-[11px] font-semibold truncate" title="Biaya Admin Transfer Insentif Sewa SPPG" style={{ color: COLORS.blue }}>Admin Sewa SPPG</span>
+            <span className="text-[10px] font-bold rounded-full px-1.5 py-0.5 shrink-0" style={{ background: '#E3ECF7', color: COLORS.blue }}>{Object.keys(m.sewa || {}).length}×</span>
+          </div>
+          <div className="text-sm font-extrabold num mt-0.5" style={{ color: COLORS.ink }}>{fmt(m.sewaAll)}</div>
+          <div className="text-[10px] mt-0.5 flex flex-wrap gap-x-2" style={{ color: COLORS.muted }}>
+            {(m.sewaLewat || 0) > 0 && <span>Lewat {singkat(m.sewaLewat)}</span>}
+            {(m.sewaAktif || 0) > 0 && <span style={{ color: COLORS.green }}>Sisa {singkat(m.sewaAktif)}</span>}
+          </div>
+        </div>}
       </div>
     </div>}
   </Card>;

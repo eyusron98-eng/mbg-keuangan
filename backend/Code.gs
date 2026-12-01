@@ -4268,6 +4268,32 @@ function adminBBInfoPerTanggal(dapurId, periodeId, items) {
 function adminBBPerTanggal(dapurId, periodeId, items) {
   return adminBBInfoPerTanggal(dapurId, periodeId, items).nyata;
 }
+// Biaya admin transfer milik Fasilitas SPPG (Insentif Sewa SPPG) per tanggal — ikut menghabiskan pagu operasional LPDH
+function adminSewaInfoPerTanggal(dapurId, periodeId, items) {
+  const nyata = {}, belumRealisasi = {};
+  const headMap = {};
+  readAllPengajuan().forEach(function(h) { if (h.dapur === dapurId && h.periode_id === periodeId) headMap[h.id] = h; });
+  readAllTransaksi([dapurId], periodeId).forEach(function(t) {
+    const l = String(t.pengajuan_item_id || '');
+    if (!isFeeLink(l)) return;
+    const it = items[l.substring(BIAYA_ADMIN_PREFIX.length)];
+    if (it && it.jenis === 'Fasilitas SPPG') {
+      nyata[t.tanggal] = (nyata[t.tanggal] || 0) + nilaiLPDH(t);
+    }
+  });
+  Object.keys(items).forEach(function(k) {
+    const it = items[k];
+    if (it.dapur !== dapurId || it.periode_id !== periodeId || it.jenis !== 'Fasilitas SPPG') return;
+    if (['MENUNGGU_ADMIN', 'DIAJUKAN', 'REVISI', 'DISETUJUI'].indexOf(it.status) < 0) return;
+    if (it.transaksi_id || !(it.biaya_admin > 0)) return;
+    const h = headMap[it.pengajuan_id];
+    const tgl = h ? h.tanggal : '';
+    if (!tgl) return;
+    nyata[tgl] = (nyata[tgl] || 0) + it.biaya_admin;
+    belumRealisasi[tgl] = (belumRealisasi[tgl] || 0) + it.biaya_admin;
+  });
+  return { nyata: nyata, belumRealisasi: belumRealisasi };
+}
 // Cadangan bawaan: rata-rata transfer bahan baku berbiaya admin per hari belanja pada periode terakhir yang punya datanya
 function bbTransferBawaan(dapurId, periodeId, items) {
   const pers = readAllPeriode(dapurId).filter(function(r) { return r.id !== periodeId; }).sort(function(a, b) { return a.tanggal_mulai < b.tanggal_mulai ? 1 : -1; });
@@ -4388,6 +4414,7 @@ function getRencanaOps(p) {
   });
   const ident = readIdentitasLPDH(dapurId) || {};
   const bbInfo = adminBBInfoPerTanggal(dapurId, per.id, items);
+  const sewaInfo = adminSewaInfoPerTanggal(dapurId, per.id, items);
   const pmPop = {};
   try {
     const hdAll = harianSheet().getDataRange().getValues();
@@ -4409,7 +4436,7 @@ function getRencanaOps(p) {
     periode: { id: per.id, periode_no: per.periode_no, tanggal_mulai: per.tanggal_mulai, tanggal_akhir: per.tanggal_akhir, penerima: per.penerima, status: per.status },
     rencana: rencana, riwayat: riwayat, status: status, luar: luar,
     dapurNama: ((getDapur().data || []).find(function(x) { return x.id === dapurId; }) || {}).nama || '', bankVA: String(ident.bank || ''),
-    aktual: opsPerTanggal(dapurId, per.id), adminBB: bbInfo.nyata, adminBBAda: bbInfo.ada, bbDefault: bbTransferBawaan(dapurId, per.id, items), pmPop: pmPop,
+    aktual: opsPerTanggal(dapurId, per.id), adminBB: bbInfo.nyata, adminBBAda: bbInfo.ada, adminSewa: sewaInfo.nyata, bbDefault: bbTransferBawaan(dapurId, per.id, items), pmPop: pmPop,
     penerima: readPenerima().filter(function(r) { return r.aktif; }).map(function(r) { return { id: r.id, nama: r.nama, bank: r.bank, no_rek: r.no_rek }; })
       .sort(function(a, b) { return a.nama.localeCompare(b.nama); }),
     bisaUbah: me.role === 'akuntan' || me.role === 'admin' } };
@@ -4491,8 +4518,9 @@ function getPaguOps(p) {
   const heads = {}; readAllPengajuan().forEach(function(x) { if (x.dapur === dapurId && x.tanggal === tgl) heads[x.id] = 1; });
   let diajukan = 0, nDiajukan = 0;
   readAllItems().forEach(function(it) {
-    if (!heads[it.pengajuan_id] || it.jenis !== 'Operasional' || ['MENUNGGU_ADMIN', 'DIAJUKAN', 'REVISI', 'DISETUJUI'].indexOf(it.status) < 0) return;
-    diajukan += it.nominal + (it.biaya_admin || 0); nDiajukan++;
+    if (!heads[it.pengajuan_id] || ['MENUNGGU_ADMIN', 'DIAJUKAN', 'REVISI', 'DISETUJUI'].indexOf(it.status) < 0) return;
+    if (it.jenis === 'Operasional') { diajukan += it.nominal + (it.biaya_admin || 0); nDiajukan++; }
+    else if (it.jenis === 'Fasilitas SPPG' && (it.biaya_admin || 0) > 0) { diajukan += (it.biaya_admin || 0); }
   });
   const rencanaBelum = ((d.items || []).filter(function(x) { return x.tanggal === tgl && !x.pengajuan_id; })).reduce(function(a, x) { return a + (Number(x.nominal) || 0); }, 0);
   const ident = readIdentitasLPDH(dapurId) || {};

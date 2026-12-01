@@ -1429,6 +1429,21 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) fails++
     const roNet = r.ok && r.data.rencana.items.find(x => x.id === 'RO-NET');
     ok(roApd && roApd.nominal === 580500 && roApd.rencana_riil === 580500 && roNet && roNet.nominal === 446140 && roNet.rencana_riil === 446140,
       'getRencanaOps otomatis menampilkan nominal baru dari Transaksi (APD 580.500 & Internet 446.140)');
+
+    // Admin transfer Insentif Sewa SPPG (Fasilitas SPPG) muncul di getRencanaOps.adminSewa saat diajukan & setelah terealisasi (tanpa dobel)
+    const pSewa = call(e28, 'POST', { action: 'createPengajuan', token: tAkn, tanggal: '2026-10-16', items: [
+      { jenis: 'Fasilitas SPPG', kategori: 'Sewa Gedung', uraian: 'Insentif Sewa SPPG', nominal: 100000, penerima_id: 'pn1', biaya_admin: 6500 }
+    ] });
+    ok(pSewa.ok, 'pengajuan Insentif Sewa SPPG dengan biaya admin 6.500 berhasil');
+    r = call(e28, 'GET', { action: 'getRencanaOps', token: tAkn });
+    ok(r.ok && r.data.adminSewa && r.data.adminSewa['2026-10-16'] === 6500,
+      'getRencanaOps menampilkan adminSewa=6.500 saat Sewa SPPG masih DIAJUKAN');
+    r = call(e28, 'POST', { action: 'decidePengajuan', token: tPic, pengajuan_id: pSewa.data.id,
+      keputusan: [{ item_id: pSewa.data.id + '-1', status: 'DISETUJUI' }] });
+    ok(r.ok && r.data.terealisasi === 1, 'Insentif Sewa SPPG disetujui & terealisasi');
+    r = call(e28, 'GET', { action: 'getRencanaOps', token: tAkn });
+    ok(r.ok && r.data.adminSewa && r.data.adminSewa['2026-10-16'] === 6500,
+      'getRencanaOps tetap menampilkan adminSewa=6.500 setelah Sewa SPPG TEREALISASI (tanpa dobel hitung)');
   }
 
   console.log(fails ? '\n' + fails + ' GAGAL' : '\nSEMUA LULUS');

@@ -476,7 +476,7 @@ async function isiBahanBaku(page, uraian, volume, harga) {
     await page.waitForSelector('header');
     await page.click('nav:visible >> text=Rencana Ops');
     await page.waitForSelector('[aria-label="Matriks rencana operasional"]');
-    assert(!(await page.isVisible('th:has-text("Sewa")')), 'kolom Sewa Kendaraan masih tampil');
+    assert(!(await page.isVisible('th:has-text("Sewa Kendaraan")')), 'kolom Sewa Kendaraan masih tampil');
     assert(await page.isVisible('text=lewat · >> nth=0'), 'tanggal lewat tidak ditandai');
     // PM & HPE hari yang sudah lewat tetap bisa diubah; pagu periode penuh ikut berubah
     await page.waitForSelector('text=Satu periode penuh');
