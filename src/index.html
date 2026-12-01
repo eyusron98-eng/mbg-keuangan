@@ -573,12 +573,12 @@ function Modal(p) {
     </div>
   </div>;
 }
-function ConfirmModal({ title, message, onConfirm, onClose, confirmLabel, danger }) {
-  return <Modal title={title} onClose={onClose}>
+function ConfirmModal({ title, message, onConfirm, onClose, confirmLabel, danger, busy }) {
+  return <Modal title={title} onClose={busy ? function(){} : onClose}>
     <p className="text-sm mb-4" style={{ color: COLORS.ink }}>{message}</p>
     <div className="flex gap-2 justify-end">
-      <Btn kind="ghost" onClick={onClose}>Batal</Btn>
-      <Btn kind={danger ? 'danger' : 'solid'} onClick={onConfirm}>{confirmLabel || 'Ya'}</Btn>
+      <Btn kind="ghost" disabled={!!busy} onClick={onClose}>Batal</Btn>
+      <Btn kind={danger ? 'danger' : 'solid'} disabled={!!busy} onClick={onConfirm}>{busy ? <>{I.spinner} Memproses…</> : (confirmLabel || 'Ya')}</Btn>
     </div>
   </Modal>;
 }
@@ -4373,6 +4373,7 @@ function Riwayat({ session, scope, toast, refreshKey }) {
   const [loading, setLoading] = useState(true);
   const [editTrx, setEditTrx] = useState(null);
   const [confirmDel, setConfirmDel] = useState(null);
+  const [deleting, setDeleting] = useState(false);
   const [q, setQ] = useState('');
   const [filterJenis, setFilterJenis] = useState('ALL');
 
@@ -4453,9 +4454,17 @@ function Riwayat({ session, scope, toast, refreshKey }) {
   const totalKreditTersaring = filterAktif ? ledger.reduce(function(s, r){ return s + (r.kredit || 0); }, 0) : 0;
 
   async function doDelete() {
-    const res = await api('deleteTransaksi', { role: session.user.role, user_id: session.user.id, dapur: session.user.dapur, id: confirmDel.id });
-    if (res.ok) { toast('Transaksi dihapus'); setConfirmDel(null); loadData(); }
-    else toast(res.error || 'Gagal hapus', 'error');
+    if (deleting || !confirmDel) return;
+    setDeleting(true);
+    try {
+      const res = await apiPost('deleteTransaksi', { role: session.user.role, user_id: session.user.id, dapur: session.user.dapur, id: confirmDel.id });
+      if (res.ok) { toast('Transaksi dihapus'); setConfirmDel(null); loadData(); }
+      else toast(res.error || 'Gagal hapus transaksi', 'error');
+    } catch (e) {
+      toast('Gagal hapus transaksi: ' + (e && e.message ? e.message : 'koneksi bermasalah'), 'error');
+    } finally {
+      setDeleting(false);
+    }
   }
 
   if (loading && !periode) return <Card>{I.spinner}</Card>;
@@ -4595,7 +4604,7 @@ function Riwayat({ session, scope, toast, refreshKey }) {
           message={'Hapus transaksi "' + confirmDel.uraian + '" (' + fmt(confirmDel.riil) + ')? Tidak bisa dibatalkan.' +
             (isFeeTx(confirmDel) ? ' Hanya biaya admin yang dihapus; realisasinya tetap.' :
              isLinkedTx(confirmDel) ? ' Baris pengajuannya akan berstatus Dibatalkan. Biaya admin terkait ikut terhapus.' : '')}
-          onConfirm={doDelete} onClose={function(){setConfirmDel(null);}} confirmLabel="Hapus" danger/>
+          onConfirm={doDelete} onClose={function(){setConfirmDel(null);}} confirmLabel="Hapus" danger busy={deleting}/>
       )}
     </div>
   );

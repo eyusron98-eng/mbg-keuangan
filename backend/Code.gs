@@ -746,25 +746,40 @@ function updateTransaksi(p) {
 function deleteTransaksi(p) {
   if (String(p.role || '').toLowerCase() !== 'akuntan') return { ok: false, error: 'Hanya akuntan' };
   if (!p.id) return { ok: false, error: 'id wajib' };
-  const sheet = getSheet(SHEETS.TRANSAKSI);
-  const data = sheet.getDataRange().getValues();
-  for (let i = 1; i < data.length; i++) {
-    if (data[i][0] === p.id) {
-      const periodeId = data[i][13];
-      const dapurId = data[i][1];
-      if (dapurId !== p.dapur) return { ok: false, error: 'Bukan dapur Anda' };
-      const all = readAllPeriode(dapurId);
-      const per = all.find(r => r.id === periodeId);
-      if (!per || per.status !== 'AKTIF') return { ok: false, error: 'Periode sudah ditutup, tidak bisa hapus' };
-
-      const linkId = String(data[i][14] || '');
-      sheet.deleteRow(i + 1);
-      if (linkId && linkId.indexOf('DARURAT') !== 0 && !isFeeLink(linkId)) { deleteFeeTx(linkId); revertItemRealisasi(linkId); }
-      logActivity(p.user_id, 'deleteTransaksi', p.id);
-      return { ok: true };
+  return withLock(function() {
+    // Selalu baca baris Transaksi terbaru (bukan cache) agar nomor baris deleteRow 100% akurat
+    delete _reqVals[SHEETS.TRANSAKSI];
+    srvSheetDel(SHEETS.TRANSAKSI);
+    const sheet = getSheet(SHEETS.TRANSAKSI);
+    const data = sheet.getDataRange().getValues();
+    const targetId = String(p.id);
+    let idx = -1;
+    for (let i = 1; i < data.length; i++) {
+      if (String(data[i][0]) === targetId) { idx = i; break; }
     }
-  }
-  return { ok: false, error: 'Transaksi tidak ditemukan' };
+    if (idx < 0) return { ok: false, error: 'Transaksi tidak ditemukan' };
+    const periodeId = String(data[idx][13] || '');
+    const dapurId = String(data[idx][1] || '');
+    if (dapurId !== String(p.dapur || '')) return { ok: false, error: 'Bukan dapur Anda' };
+    const all = readAllPeriode(dapurId);
+    const per = all.find(r => String(r.id) === periodeId);
+    if (!per || per.status !== 'AKTIF') return { ok: false, error: 'Periode sudah ditutup, tidak bisa hapus' };
+
+    const linkId = String(data[idx][14] || '');
+    const isLinkedUtama = !!(linkId && linkId.indexOf('DARURAT') !== 0 && !isFeeLink(linkId));
+    // Kumpulkan semua baris yang dihapus (baris utama + biaya admin terkait) lalu hapus dari bawah ke atas
+    const rowsToDel = [idx + 1];
+    if (isLinkedUtama) {
+      const feeKey = BIAYA_ADMIN_PREFIX + linkId;
+      for (let j = 1; j < data.length; j++) {
+        if (j !== idx && String(data[j][14] || '') === feeKey) rowsToDel.push(j + 1);
+      }
+    }
+    rowsToDel.sort(function(a, b) { return b - a; }).forEach(function(r) { sheet.deleteRow(r); });
+    if (isLinkedUtama) revertItemRealisasi(linkId);
+    logActivity(p.user_id, 'deleteTransaksi', targetId);
+    return { ok: true };
+  });
 }
 
 // ============================================================
@@ -2013,6 +2028,8 @@ function buatKuitansi(it, tanggal, noBukti, nominal, me) {
 // Dipanggil saat transaksi hasil persetujuan/realisasi dihapus → item dibatalkan (tidak kembali ke antrean realisasi)
 function revertItemRealisasi(itemId) {
   try {
+    delete _reqVals[SHEETS.PITEM];
+    srvSheetDel(SHEETS.PITEM);
     const it = findItem(itemId);
     if (!it || it.status !== 'TEREALISASI') return;
     const sh = getSheet(SHEETS.PITEM);
